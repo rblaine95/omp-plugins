@@ -441,17 +441,35 @@ function fieldValues(input: Record<string, unknown>, fields: Record<string, true
   return out;
 }
 
+/** One concrete path a glob matches: each wildcard filled with `x`, rooted at
+ *  `/` when the glob floats. Lets the block hint check an allow rule against
+ *  the full policy. */
+function samplePath(glob: string): string {
+  const p = glob
+    .replace(/\/\*\*$/u, "/x")
+    .replaceAll("**/", "")
+    .replaceAll(/\*\*|[*?]/gu, "x");
+  return p.startsWith("/") ? p : `/${p}`;
+}
+
 /** Block reason for a denied path. A broad deny can have narrower allow rules
- *  carved out of it (`Read(**\/.env.defaults)` inside `Read(**\/.env*)`); a
- *  wildcard target is blocked as a whole, so name those rules to tell the model
- *  that exact paths matching them are still permitted. */
-function fileMsg(target: string, hit: FileGlob, policy: Policy): string {
+ *  carved out of it (a `.env.defaults` allow inside a `.env*` deny); a wildcard
+ *  target is blocked as a whole, so name the rules whose exact paths the same
+ *  call would permit, or else the ones only the `read` tool permits. */
+function fileMsg(target: string, hit: FileGlob, policy: Policy, includeWrite: boolean): string {
   const msg = `Blocked by deny policy: "${target}" matches \`${hit.src}\`. This is a protected secret/credential path — ask the User to fetch it; do not read, write, or reference it.`;
   const allows = policy.readDeny.includes(hit) ? policy.readAllow : policy.writeAllow;
   const narrower = allows.filter((a) => a.spec > hit.spec && hit.re.test(a.glob));
-  if (narrower.length === 0) return msg;
-  const rules = narrower.map((a) => `\`${a.src}\``).join(", ");
-  return `${msg} Narrower allow rules still permit exact paths that match them: ${rules}. Name the exact file instead of a wildcard or directory.`;
+  const list = (globs: FileGlob[]) => globs.map((a) => `\`${a.src}\``).join(", ");
+  const here = narrower.filter((a) => !pathBlocked([samplePath(a.glob)], policy, includeWrite));
+  if (here.length > 0)
+    return `${msg} Narrower allow rules still permit exact paths that match them: ${list(here)}. Name the exact file instead of a wildcard or directory.`;
+  const readTool = includeWrite
+    ? narrower.filter((a) => !pathBlocked([samplePath(a.glob)], policy, false))
+    : [];
+  if (readTool.length > 0)
+    return `${msg} The \`read\` tool permits exact paths that match these allow rules: ${list(readTool)}.`;
+  return msg;
 }
 
 const SHELL_PREFIX = /^(?:sudo|command|builtin|exec|time|nice|nohup)$/u;
@@ -627,25 +645,17 @@ export function decide(
   const isWrite = WRITE_CLASS[toolName] === true;
   const readOnly = !isWrite && READ_CLASS[toolName] === true;
 
-  // Block iff a matching deny is at least as specific as every matching allow of
-  // the SAME class. Read-class applies to every tool (any tool can read bytes);
-  // write-class applies additionally to write tools, unknown tools, and
-  // shell/code execution (which can write).
-  const blocked = (candidates: string[], includeWrite: boolean): FileGlob | undefined =>
-    fileVerdict(candidates, policy.readDeny, policy.readAllow) ??
-    (includeWrite ? fileVerdict(candidates, policy.writeDeny, policy.writeAllow) : undefined);
-
   // Target paths embedded in an edit/patch body (`[PATH#TAG]`) — write context.
   for (const raw of editHeaderPaths(inp)) {
-    const hit = blocked(candidateAbsPaths(raw, cwd), true);
-    if (hit) return { block: true, reason: fileMsg(raw, hit, policy) };
+    const hit = pathBlocked(candidateAbsPaths(raw, cwd), policy, true);
+    if (hit) return { block: true, reason: fileMsg(raw, hit, policy, true) };
   }
 
   // Explicit path-bearing fields. Read-only tools check read-class only; write &
   // unknown tools also check write-class.
   for (const raw of fieldValues(inp, PATH_FIELDS)) {
-    const hit = blocked(candidateAbsPaths(raw, cwd), !readOnly);
-    if (hit) return { block: true, reason: fileMsg(raw, hit, policy) };
+    const hit = pathBlocked(candidateAbsPaths(raw, cwd), policy, !readOnly);
+    if (hit) return { block: true, reason: fileMsg(raw, hit, policy, !readOnly) };
   }
 
   // Command / code fields (bash/python/eval/...): recursive `rm`, denied-command
@@ -664,8 +674,8 @@ export function decide(
   }
   for (const text of [...shellText, ...fieldValues(inp, CODE_FIELDS)]) {
     for (const tok of pathTokens(text)) {
-      const hit = blocked(candidateAbsPaths(tok, cwd), true);
-      if (hit) return { block: true, reason: fileMsg(tok, hit, policy) };
+      const hit = pathBlocked(candidateAbsPaths(tok, cwd), policy, true);
+      if (hit) return { block: true, reason: fileMsg(tok, hit, policy, true) };
     }
   }
 

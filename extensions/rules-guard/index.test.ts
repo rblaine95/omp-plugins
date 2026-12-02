@@ -227,9 +227,20 @@ describe("block message names narrower allow rules", () => {
     expect(r).toContain("Name the exact file");
     expect(r).not.toContain("/elsewhere/");
   });
-  test("a shell wildcard gets the same hint", () => {
-    expect(reason("bash", { command: "grep -r X apps/*/.env*" })).toContain(
-      "`Read(**/.env.defaults)`",
+  test("a shell wildcard under a write deny points at the read tool", () => {
+    // Shell calls also enforce `Write(**/.env*)`, so the exact path would still
+    // fail there; only the read tool permits it.
+    const r = reason("bash", { command: "grep -r X apps/*/.env*" });
+    expect(r).toContain("The `read` tool permits");
+    expect(r).toContain("`Read(**/.env.defaults)`");
+  });
+  test("a shell wildcard gets the exact-path hint when both classes allow it", () => {
+    const both = buildPolicy(
+      ["Read(**/.env*)", "Write(**/.env*)"],
+      ["Read(**/.env.defaults)", "Edit(**/.env.defaults)"],
+    );
+    expect(decide("bash", { command: "cat apps/*/.env*" }, "/work", both).reason).toContain(
+      "Name the exact file",
     );
   });
   test("a ~-anchored carve-out is matched after home expansion", () => {
