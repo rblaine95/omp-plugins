@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.3](https://github.com/rblaine95/omp-plugins/compare/v1.3.2...v1.3.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **rules-guard:** name allowed files when a broad path deny blocks a call ([#56](https://github.com/rblaine95/omp-plugins/issues/56)) ([5f24873](https://github.com/rblaine95/omp-plugins/commit/5f248733d2f2462565c278d5592532e303d3183d))
+
 ## [1.3.2](https://github.com/rblaine95/omp-plugins/compare/v1.3.1...v1.3.2) (2026-11-25)
 
 
