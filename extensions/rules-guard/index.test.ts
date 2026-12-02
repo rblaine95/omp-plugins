@@ -206,7 +206,70 @@ describe("standalone opinionated defaults (no settings files)", () => {
   test("embedded policy already protects/permits .env files", () => {
     const pol = buildPolicy(deny, allow);
     expect(readBlocked("/work/.env.example", pol)).toBe(false);
+    expect(readBlocked("/work/.env.default", pol)).toBe(false);
+    expect(readBlocked("/work/a/.env.defaults", pol)).toBe(false);
     expect(readBlocked("/work/.env.secret", pol)).toBe(true);
+  });
+});
+
+describe("block message names narrower allow rules", () => {
+  const pol = buildPolicy(
+    ["Read(**/.env*)", "Write(**/.env*)", "Read(**/.ssh/**)", "Read(~/.config/gh/**)"],
+    ["Read(**/.env.defaults)", "Read(/elsewhere/**)", "Read(~/.config/gh/config.yml)"],
+    HOME,
+  );
+  const reason = (tool: string, input: Record<string, unknown>) =>
+    decide(tool, input, "/work", pol).reason ?? "";
+
+  test("a wildcard read lists the exact-path carve-outs, not unrelated allows", () => {
+    const r = reason("read", { path: "apps/*/.env*" });
+    expect(r).toContain("`Read(**/.env.defaults)`");
+    expect(r).toContain("Name the exact file");
+    expect(r).not.toContain("/elsewhere/");
+  });
+  test("a shell wildcard under a write deny points at the read tool", () => {
+    // Shell calls also enforce `Write(**/.env*)`, so the exact path would still
+    // fail there; only the read tool permits it.
+    const r = reason("bash", { command: "grep -r X apps/*/.env*" });
+    expect(r).toContain("The `read` tool permits");
+    expect(r).toContain("`Read(**/.env.defaults)`");
+  });
+  test("a shell wildcard gets the exact-path hint when both classes allow it", () => {
+    const both = buildPolicy(
+      ["Read(**/.env*)", "Write(**/.env*)"],
+      ["Read(**/.env.defaults)", "Edit(**/.env.defaults)"],
+    );
+    expect(decide("bash", { command: "cat apps/*/.env*" }, "/work", both).reason).toContain(
+      "Name the exact file",
+    );
+  });
+  test("the carve-out is checked in the target's directory", () => {
+    const scoped = buildPolicy(["Read(**/.env*)", "Write(/work/**)"], ["Read(**/.env.defaults)"]);
+    const r = decide("bash", { command: "cat /work/.env*" }, "/work", scoped).reason;
+    expect(r).toContain("The `read` tool permits");
+    expect(r).not.toContain("Name the exact file");
+  });
+  test("no hint when an equally specific deny still blocks the carve-out", () => {
+    const tied = buildPolicy(
+      ["Read(**/.env*)", "Read(**/.env.defaults)"],
+      ["Read(**/.env.defaults)"],
+    );
+    expect(decide("read", { path: "apps/*/.env*" }, "/work", tied).reason).not.toContain("permit");
+  });
+  test("a ~-anchored carve-out is matched after home expansion", () => {
+    expect(reason("read", { path: `${HOME}/.config/gh/*` })).toContain(
+      "`Read(~/.config/gh/config.yml)`",
+    );
+  });
+  test("no hint when no narrower allow exists", () => {
+    const r = reason("read", { path: "/work/.ssh/id_ed25519" });
+    expect(r).toContain("Blocked by deny");
+    expect(r).not.toContain("Narrower allow");
+  });
+  test("a Read allow is not offered against a Write deny", () => {
+    const r = reason("write", { path: "apps/x/.env.defaults" });
+    expect(r).toContain("`Write(**/.env*)`");
+    expect(r).not.toContain("Narrower allow");
   });
 });
 
