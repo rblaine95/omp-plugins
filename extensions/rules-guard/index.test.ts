@@ -243,6 +243,13 @@ describe("block message names narrower allow rules", () => {
       "Name the exact file",
     );
   });
+  test("no hint when an equally specific deny still blocks the carve-out", () => {
+    const tied = buildPolicy(
+      ["Read(**/.env*)", "Read(**/.env.defaults)"],
+      ["Read(**/.env.defaults)"],
+    );
+    expect(decide("read", { path: "apps/*/.env*" }, "/work", tied).reason).not.toContain("permit");
+  });
   test("a ~-anchored carve-out is matched after home expansion", () => {
     expect(reason("read", { path: `${HOME}/.config/gh/*` })).toContain(
       "`Read(~/.config/gh/config.yml)`",

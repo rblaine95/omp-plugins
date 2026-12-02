@@ -628,6 +628,20 @@ export function fileVerdict(
   return topAllow > topDeny.spec ? undefined : topDeny;
 }
 
+/** Block iff a matching deny is at least as specific as every matching allow of
+ *  the SAME class. Read-class applies to every call; write-class only when
+ *  `includeWrite` is set. */
+function pathBlocked(
+  candidates: string[],
+  policy: Policy,
+  includeWrite: boolean,
+): FileGlob | undefined {
+  return (
+    fileVerdict(candidates, policy.readDeny, policy.readAllow) ??
+    (includeWrite ? fileVerdict(candidates, policy.writeDeny, policy.writeAllow) : undefined)
+  );
+}
+
 // ── Decision ──────────────────────────────────────────────────────────────────
 
 export type Decision = { block: false; reason?: undefined } | { block: true; reason: string };
