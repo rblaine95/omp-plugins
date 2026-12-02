@@ -5,7 +5,7 @@ npm.package_manager = "bun"
 [tools]
 bun = "1"
 node = "26"
-hk = { version = "2.12.0", workflow = "release.yml" }
+hk = { version = "2.15", workflow = "release.yml" }
 pkl = "0.33"
 
 [hooks]
