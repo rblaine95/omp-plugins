@@ -123,7 +123,9 @@ reasoning is therefore not scrubbed.
 When a call is blocked the model gets a specific reason instead of a silent failure. The
 reason names the matched rule, for example `Blocked by deny policy: "..." matches
 Read(**/.env*)`, and tells the model to ask the user for the file instead of reading,
-writing, or referencing it.
+writing, or referencing it. When narrower allow rules of the same class sit inside the
+matched deny, the reason lists them, so a blocked wildcard such as `apps/*/.env*` tells
+the model that an exact path like `apps/x/.env.defaults` is still permitted.
 
 ## Precedence: most-specific wins
 

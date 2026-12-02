@@ -86,9 +86,13 @@ export const EMBEDDED_DENY: string[] = [
 
 // ── Opinionated default allow-list (a more-specific allow overrides a deny) ────
 // Only path-bearing `Tool(pattern)` rules belong here; a bare tool allow (e.g.
-// "Read") must NEVER widen a path/bash deny. `.env.example` / `.env.default` are
+// "Read") must NEVER widen a path/bash deny. `.env.example` / `.env.default[s]` are
 // safe templates, so they win over the broad `Read(**/.env*)` deny above.
-export const EMBEDDED_ALLOW: string[] = ["Read(**/.env.example)", "Read(**/.env.default)"];
+export const EMBEDDED_ALLOW: string[] = [
+  "Read(**/.env.example)",
+  "Read(**/.env.default)",
+  "Read(**/.env.defaults)",
+];
 
 // Default Claude settings files that contribute policy rules: the user + org
 // files under `~/.claude`, plus the project-scoped `.claude/settings.json`
@@ -171,6 +175,8 @@ const CODE_FIELDS: Record<string, true> = { code: true };
 export interface FileGlob {
   re: RegExp;
   src: string;
+  /** the rule's pattern with `~` expanded. */
+  glob: string;
   /** literal (non-wildcard) char count; higher = more specific. */
   spec: number;
 }
@@ -194,6 +200,13 @@ export function parseRule(entry: string): { tool: string; pattern: string } | nu
   return { tool, pattern };
 }
 
+function expandHome(glob: string, home: string): string {
+  const g = glob.trim();
+  if (g === "~") return home;
+  if (g.startsWith("~/")) return home + g.slice(1);
+  return g;
+}
+
 /**
  * Compile a Claude/gitignore-style glob into a RegExp tested against an absolute
  * path. `**` crosses path segments, `*`/`?` stay within a segment, `~` expands to
@@ -201,9 +214,7 @@ export function parseRule(entry: string): { tool: string; pattern: string } | nu
  * `**`/relative pattern floats (matches at any depth).
  */
 export function compileGlob(glob: string, home: string = os.homedir()): RegExp {
-  let g = glob.trim();
-  if (g === "~") g = home;
-  else if (g.startsWith("~/")) g = home + g.slice(1);
+  let g = expandHome(glob, home);
 
   const floating = !(g.startsWith("/") || g.startsWith(home));
 
@@ -246,9 +257,7 @@ export function compileGlob(glob: string, home: string = os.homedir()): RegExp {
  * precise rule win over a broad one, on either the allow or the deny side.
  */
 export function globSpecificity(glob: string, home: string = os.homedir()): number {
-  let g = glob.trim();
-  if (g === "~") g = home;
-  else if (g.startsWith("~/")) g = home + g.slice(1);
+  const g = expandHome(glob, home);
   let n = 0;
   for (let i = 0; i < g.length; i++) {
     const c = g[i];
@@ -291,6 +300,7 @@ export function buildPolicy(
   const mkGlob = (pattern: string, src: string): FileGlob => ({
     re: compileGlob(pattern, home),
     src,
+    glob: expandHome(pattern, home),
     spec: globSpecificity(pattern, home),
   });
 
@@ -431,8 +441,17 @@ function fieldValues(input: Record<string, unknown>, fields: Record<string, true
   return out;
 }
 
-function fileMsg(target: string, src: string): string {
-  return `Blocked by deny policy: "${target}" matches \`${src}\`. This is a protected secret/credential path — ask the User to fetch it; do not read, write, or reference it.`;
+/** Block reason for a denied path. A broad deny can have narrower allow rules
+ *  carved out of it (`Read(**\/.env.defaults)` inside `Read(**\/.env*)`); a
+ *  wildcard target is blocked as a whole, so name those rules to tell the model
+ *  that exact paths matching them are still permitted. */
+function fileMsg(target: string, hit: FileGlob, policy: Policy): string {
+  const msg = `Blocked by deny policy: "${target}" matches \`${hit.src}\`. This is a protected secret/credential path — ask the User to fetch it; do not read, write, or reference it.`;
+  const allows = policy.readDeny.includes(hit) ? policy.readAllow : policy.writeAllow;
+  const narrower = allows.filter((a) => a.spec > hit.spec && hit.re.test(a.glob));
+  if (narrower.length === 0) return msg;
+  const rules = narrower.map((a) => `\`${a.src}\``).join(", ");
+  return `${msg} Narrower allow rules still permit exact paths that match them: ${rules}. Name the exact file instead of a wildcard or directory.`;
 }
 
 const SHELL_PREFIX = /^(?:sudo|command|builtin|exec|time|nice|nohup)$/u;
@@ -619,14 +638,14 @@ export function decide(
   // Target paths embedded in an edit/patch body (`[PATH#TAG]`) — write context.
   for (const raw of editHeaderPaths(inp)) {
     const hit = blocked(candidateAbsPaths(raw, cwd), true);
-    if (hit) return { block: true, reason: fileMsg(raw, hit.src) };
+    if (hit) return { block: true, reason: fileMsg(raw, hit, policy) };
   }
 
   // Explicit path-bearing fields. Read-only tools check read-class only; write &
   // unknown tools also check write-class.
   for (const raw of fieldValues(inp, PATH_FIELDS)) {
     const hit = blocked(candidateAbsPaths(raw, cwd), !readOnly);
-    if (hit) return { block: true, reason: fileMsg(raw, hit.src) };
+    if (hit) return { block: true, reason: fileMsg(raw, hit, policy) };
   }
 
   // Command / code fields (bash/python/eval/...): recursive `rm`, denied-command
@@ -646,7 +665,7 @@ export function decide(
   for (const text of [...shellText, ...fieldValues(inp, CODE_FIELDS)]) {
     for (const tok of pathTokens(text)) {
       const hit = blocked(candidateAbsPaths(tok, cwd), true);
-      if (hit) return { block: true, reason: fileMsg(tok, hit.src) };
+      if (hit) return { block: true, reason: fileMsg(tok, hit, policy) };
     }
   }
 
