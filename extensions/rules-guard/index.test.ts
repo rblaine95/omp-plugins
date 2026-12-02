@@ -243,6 +243,12 @@ describe("block message names narrower allow rules", () => {
       "Name the exact file",
     );
   });
+  test("the carve-out is checked in the target's directory", () => {
+    const scoped = buildPolicy(["Read(**/.env*)", "Write(/work/**)"], ["Read(**/.env.defaults)"]);
+    const r = decide("bash", { command: "cat /work/.env*" }, "/work", scoped).reason;
+    expect(r).toContain("The `read` tool permits");
+    expect(r).not.toContain("Name the exact file");
+  });
   test("no hint when an equally specific deny still blocks the carve-out", () => {
     const tied = buildPolicy(
       ["Read(**/.env*)", "Read(**/.env.defaults)"],
