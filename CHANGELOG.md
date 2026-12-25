@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.4](https://github.com/rblaine95/omp-plugins/compare/v1.3.3...v1.3.4) (2026-12-25)
+
+
+### Bug Fixes
+
+* **usage-status:** restore Tern bars and hover card ([#65](https://github.com/rblaine95/omp-plugins/issues/65)) ([8bbe8ae](https://github.com/rblaine95/omp-plugins/commit/8bbe8aef229b3f4adec1b77708d182ebf0dc46c3))
+
 ## [1.3.3](https://github.com/rblaine95/omp-plugins/compare/v1.3.2...v1.3.3) (2026-12-02)
 
 
