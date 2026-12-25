@@ -25,14 +25,25 @@
  * locally from the cached absolute reset timestamps without refetching. The
  * widget is cleared on session shutdown and stays idle where `ctx.hasUI` is false.
  *
- * In Tern, omp describes components through the Tern Surface Protocol instead of
- * drawing rows. Without a `describe` method the row would fall back to a fixed-
- * width `rows` block in the terminal's own glyphs, so `UsageRow.describe` hands
- * Tern native nodes it lays out and wraps itself: each window gets a `meter` bar,
- * and hovering the row opens a card with every window's share left and reset time.
+ * In Tern the row is a native pi-tui node tree that Tern lays out and wraps itself:
+ * each window gets a `meter` bar, and hovering the row opens a card with every
+ * window's share left and reset time. Plain terminals get the text row on a
+ * `canvas`. omp supplies `@oh-my-pi/pi-tui` to extensions at runtime.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import {
+  type Accessor,
+  computed,
+  type JSX,
+  jsx,
+  type JSXNode,
+  nativeRendering,
+  nativeSupports,
+  nativeTspConnection,
+  type Signal,
+  signal,
+} from "@oh-my-pi/pi-tui";
 
 const WIDGET_KEY = "usage-status";
 /** Refetch from the provider at most this often (matches core's footer cache). */
@@ -361,8 +372,8 @@ export function formatUsageStatus(
 
 type CharExtent = `${number}ch`;
 
-/** The structural subset of pi-tui's `NativeNode` (Tern Surface Protocol) this
- *  widget describes. The hover card is the same shape, as a `TspPropNode`. */
+/** The structural subset of a Tern Surface Protocol node this widget describes.
+ *  The hover card is sent in this shape; `toNode` turns the row's into pi-tui nodes. */
 export type UsageNode =
   | {
       k: "row";
@@ -372,11 +383,12 @@ export type UsageNode =
         wrap?: true;
         align?: "center";
         justify?: "between";
+        hidden?: true;
         hovercard?: UsageNode;
       };
       c: UsageNode[];
     }
-  | { k: "col"; key?: string; p: { gap?: "xs" | "sm" | "md"; hidden?: true }; c?: UsageNode[] }
+  | { k: "col"; key?: string; p: { gap?: "xs" | "sm" | "md" }; c?: UsageNode[] }
   | { k: "text"; key?: string; p: { spans: UsageSpan[]; wrap: "none" } }
   | {
       k: "meter";
@@ -392,7 +404,9 @@ export type UsageNode =
       };
     };
 
-/** What the description needs from omp's `DescribeContext`. */
+type UsageRowNode = Extract<UsageNode, { k: "row" }>;
+
+/** What the description needs to know about the terminal. */
 export interface UsageDescribeOptions {
   /** The terminal draws `meter` nodes; without them the row stays text only. */
   meters: boolean;
@@ -400,7 +414,7 @@ export interface UsageDescribeOptions {
   hour12?: boolean | undefined;
 }
 
-const HIDDEN_NODE: UsageNode = { k: "col", p: { hidden: true } };
+const HIDDEN_ROW: UsageRowNode = { k: "row", p: { gap: "lg", hidden: true }, c: [] };
 /** Width of an inline window bar. */
 const INLINE_METER: CharExtent = "8ch";
 const CARD_WINDOW_NAMES: Record<string, string> = {
@@ -553,9 +567,9 @@ export function describeUsageStatus(
   now: number,
   dot: string,
   options: UsageDescribeOptions,
-): UsageNode {
+): UsageRowNode {
   const entries = usageEntries(reports);
-  if (entries.length === 0) return HIDDEN_NODE;
+  if (entries.length === 0) return HIDDEN_ROW;
   return {
     k: "row",
     p: { gap: "lg", wrap: true, hovercard: usageCard(entries, now, options) },
@@ -571,51 +585,53 @@ interface ThemeLike {
 
 const EMPTY_ROWS: readonly string[] = [];
 
-/** One-line widget component rendered above the editor. Reads `reports` live so
- *  a redraw recomputes the countdown from the cached absolute reset times. In a
- *  Tern Surface Protocol terminal omp calls `describe` instead of `render`. */
-class UsageRow {
-  reports: readonly UsageReportLike[] = [];
-  readonly #fg: (color: string, text: string) => string;
-  readonly #dot: string;
-  readonly #pipe: string;
-  #native: { signature: string; node: UsageNode } | undefined;
+/** What the row draws. Every redraw replaces it, which updates the drawn nodes. */
+interface UsageView {
+  reports: readonly UsageReportLike[];
+  now: number;
+}
 
-  constructor(theme: ThemeLike) {
-    this.#fg = (color, text) => theme.fg(color, text);
-    this.#dot = theme.symbols.symbol("sep.dot");
-    this.#pipe = `  ${theme.symbols.symbol("sep.pipe").trim()}  `;
-  }
-
-  render(width: number): readonly string[] {
-    const now = Date.now();
-    // Drop the reset countdowns before hiding entirely; measure the uncolored
-    // form so ANSI color codes never count against the width budget.
-    for (const showReset of [true, false] as const) {
-      const base = { dot: this.#dot, pipe: this.#pipe, showReset };
-      const plain = formatUsageStatus(this.reports, now, {
-        ...base,
-        fg: plainFg,
-      });
-      if (!plain) return EMPTY_ROWS;
-      if ([...plain].length <= width) {
-        return [formatUsageStatus(this.reports, now, { ...base, fg: this.#fg }) ?? plain];
-      }
+/** The text row for plain terminals: at most one line, empty when nothing fits. */
+function paintRow({ reports, now }: UsageView, theme: ThemeLike, width: number): readonly string[] {
+  const dot = theme.symbols.symbol("sep.dot");
+  const pipe = `  ${theme.symbols.symbol("sep.pipe").trim()}  `;
+  // Drop the reset countdowns before hiding entirely; measure the uncolored
+  // form so ANSI color codes never count against the width budget.
+  for (const showReset of [true, false] as const) {
+    const base = { dot, pipe, showReset };
+    const plain = formatUsageStatus(reports, now, { ...base, fg: plainFg });
+    if (!plain) return EMPTY_ROWS;
+    if ([...plain].length <= width) {
+      const fg = (color: string, text: string): string => theme.fg(color, text);
+      return [formatUsageStatus(reports, now, { ...base, fg }) ?? plain];
     }
-    return EMPTY_ROWS;
   }
+  return EMPTY_ROWS;
+}
 
-  /** Native node; the same object is returned while the description is
-   *  unchanged, which is how the reconciler skips an unchanged component. */
-  describe(cx: { supports(kind: "meter"): boolean; hour12?: boolean }): UsageNode {
-    const node = describeUsageStatus(this.reports, Date.now(), this.#dot, {
-      meters: cx.supports("meter"),
-      hour12: cx.hour12,
-    });
-    const signature = JSON.stringify(node);
-    if (this.#native?.signature !== signature) this.#native = { signature, node };
-    return this.#native.node;
-  }
+function toNode(node: UsageNode): JSXNode {
+  const children = "c" in node ? node.c?.map((child) => toNode(child)) : undefined;
+  return jsx(node.k, { ...node.p, children }, node.key);
+}
+
+/** The native row for Tern. The row node stays mounted and its entries are rebuilt
+ *  only when they change, so a ticking countdown updates just the hover card. */
+function nativeRow(view: Accessor<UsageView>, dot: string): JSXNode {
+  const row = computed(() =>
+    describeUsageStatus(view().reports, view().now, dot, {
+      meters: nativeSupports("meter"),
+      hour12: nativeTspConnection()?.hello.hour12,
+    }),
+  );
+  const entries = computed(() => row().c, { equals: (a, b) => Bun.deepEquals(a, b) });
+  const props: JSX.IntrinsicElements["row"] = {
+    gap: "lg",
+    wrap: true,
+    hidden: () => row().p.hidden,
+    hovercard: () => row().p.hovercard,
+    children: () => entries().map((entry) => toNode(entry)),
+  };
+  return jsx("row", { ...props });
 }
 
 interface UsageState {
@@ -627,25 +643,23 @@ interface UsageState {
   generation: number;
   timer: Timer | undefined;
   ctx: ExtensionContext | undefined;
-  component: UsageRow | undefined;
-  tui: { requestRender?: (force?: boolean) => void } | undefined;
+  view: Signal<UsageView>;
 }
 
 function redraw(state: UsageState): void {
-  if (state.component) state.component.reports = state.reports;
-  state.tui?.requestRender?.();
+  state.view.set({ reports: state.reports, now: Date.now() });
 }
 
 function installWidget(state: UsageState, ctx: ExtensionContext): void {
+  redraw(state);
   try {
+    // Native nodes in Tern, a text row elsewhere.
     ctx.ui.setWidget(
       WIDGET_KEY,
-      (tui, theme) => {
-        state.tui = tui;
-        if (!state.component) state.component = new UsageRow(theme);
-        state.component.reports = state.reports;
-        return state.component;
-      },
+      (_ui, theme) => () =>
+        nativeRendering()
+          ? nativeRow(state.view, theme.symbols.symbol("sep.dot"))
+          : jsx("canvas", { paint: (width: number) => paintRow(state.view(), theme, width) }),
       { placement: "aboveEditor" },
     );
   } catch {
@@ -695,8 +709,6 @@ function stop(state: UsageState): void {
   clearInterval(state.timer);
   state.timer = undefined;
   clearWidget(state);
-  state.component = undefined;
-  state.tui = undefined;
   // Invalidate any in-flight fetch and free the slot for the next session.
   state.generation += 1;
   state.inFlight = false;
@@ -721,8 +733,7 @@ export default function usageStatus(pi: ExtensionAPI): void {
     generation: 0,
     timer: undefined,
     ctx: undefined,
-    component: undefined,
-    tui: undefined,
+    view: signal<UsageView>({ reports: [], now: 0 }),
   };
   pi.on("session_start", (_event, ctx) => start(state, ctx));
   pi.on("session_switch", (_event, ctx) => {

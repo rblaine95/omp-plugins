@@ -33,8 +33,9 @@ bun typecheck         # tsc --noEmit
 
 ## Conventions
 
-- **`@oh-my-pi/pi-coding-agent` is dev-only** — import with `import type` only, so it
-  erases and git-install consumers pull zero runtime deps.
+- **`@oh-my-pi/*` packages are dev-only** — import `pi-coding-agent` with `import type`
+  only, so it erases. `pi-tui` may be imported at runtime: omp supplies its own copy to
+  extensions, so git-install consumers still pull zero runtime deps.
 - **Strict TypeScript** (`strict` + `noUnused*`, `noUncheckedIndexedAccess`,
   `exactOptionalPropertyTypes`, …). Don't loosen `tsconfig.json`; write to satisfy it.
 - **Lint is pedantic; fix findings, never suppress them.** `.oxlintrc.json` enables the
@@ -81,4 +82,4 @@ what release-please parses on `master`.
 | Extension      | What it does                                                                                                                                               |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rules-guard`  | Enforces the Claude `permissions` allow/deny policy across every omp tool. Read the `index.ts` docblock for the threat model before touching policy logic. |
-| `usage-status` | Color-coded `aboveEditor` widget row showing remaining usage + reset countdowns for every provider/account/meter `authStorage.usage.reports` returns (data-driven, like `/usage`), not a fixed provider list. `selectMeters` groups a report's limits by `scope.tier`, so each meter (base, Codex Spark, Claude's Opus-only weekly) renders as its own entry. `UsageRow.describe` gives Tern (Tern Surface Protocol) a native node built from the same spans as the ANSI row. |
+| `usage-status` | Color-coded `aboveEditor` widget row showing remaining usage + reset countdowns for every provider/account/meter `authStorage.usage.reports` returns (data-driven, like `/usage`), not a fixed provider list. `selectMeters` groups a report's limits by `scope.tier`, so each meter (base, Codex Spark, Claude's Opus-only weekly) renders as its own entry. The widget returns pi-tui nodes: in Tern (`nativeRendering()`) a `row` with a `hovercard`, elsewhere a `canvas` that paints the ANSI row. |
