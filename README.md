@@ -78,9 +78,10 @@ Develop against your live omp without publishing by symlinking the local checkou
 omp plugin link /path/to/omp-plugins
 ```
 
-`@oh-my-pi/pi-coding-agent` is a dev-only dependency (types for `ExtensionAPI`). The
-extensions import it with `import type` only, so it is erased at build time and a git
-install pulls in zero runtime dependencies.
+`@oh-my-pi/pi-coding-agent` and `@oh-my-pi/pi-tui` are dev-only dependencies. The
+extensions import `pi-coding-agent` with `import type` only, so it is erased at build
+time. omp supplies its own `pi-tui` to extensions at runtime, so a git install pulls in
+zero runtime dependencies.
 
 ## Adding an extension
 

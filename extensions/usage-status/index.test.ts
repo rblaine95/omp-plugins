@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from "bun:test";
 
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { type JSXNode, setNativeRenderingForTest, type UiNode } from "@oh-my-pi/pi-tui";
 
 import usageStatus, {
   describeUsageStatus,
@@ -263,7 +264,11 @@ function inlineBar(value: number, tone: UsageTone): UsageNode {
 
 describe("describeUsageStatus row", () => {
   test("hides when nothing is reported", () => {
-    expect(describeUsageStatus([], NOW, " · ", METERS)).toEqual({ k: "col", p: { hidden: true } });
+    expect(describeUsageStatus([], NOW, " · ", METERS)).toEqual({
+      k: "row",
+      p: { gap: "lg", hidden: true },
+      c: [],
+    });
   });
 
   test("gives each window a fixed-width bar toned like its percent, no countdowns, entries sorted", () => {
@@ -562,13 +567,17 @@ describe("formatUsageStatus multi-account", () => {
 });
 
 type Handler = (event: unknown, ctx: unknown) => void;
-type WidgetFactory = (
-  tui: unknown,
-  theme: unknown,
-) => {
+type WidgetFactory = (ui: unknown, theme: unknown) => () => JSXNode;
+
+/** Build an installed widget the way omp does; `render` paints its text row. */
+function mount(call: unknown): {
+  node: () => JSXNode;
   render: (width: number) => readonly string[];
-  describe: (cx: { supports: () => boolean }) => unknown;
-};
+} {
+  const [, factory] = call as [string, WidgetFactory];
+  const node = factory({}, FAKE_THEME);
+  return { node, render: (width) => (node() as UiNode<"canvas">).props().paint(width) };
+}
 
 function fakePi(handlers: Record<string, Handler>): ExtensionAPI {
   return {
@@ -618,7 +627,6 @@ describe("usageStatus wiring", () => {
   test("installs an aboveEditor widget that renders live usage; shutdown clears it", async () => {
     const handlers: Record<string, Handler> = {};
     const widgetCalls: unknown[] = [];
-    let renders = 0;
     let baseUrl: string | undefined;
     const reports: UsageReportLike[] = [
       {
@@ -643,25 +651,19 @@ describe("usageStatus wiring", () => {
     try {
       handlers["session_start"]?.({}, ctx);
       expect(widgetCalls).toHaveLength(1);
-      const [key, factory, opts] = widgetCalls[0] as [string, WidgetFactory, unknown];
+      const [key, , opts] = widgetCalls[0] as [string, WidgetFactory, unknown];
       expect(key).toBe("usage-status");
       expect(opts).toEqual({ placement: "aboveEditor" });
-      const component = factory({ requestRender: () => renders++ }, FAKE_THEME);
+      const component = mount(widgetCalls[0]);
       // No data fetched yet.
       expect(component.render(200)).toEqual([]);
       await flushMicrotasks();
       expect(baseUrl).toBe("https://api/anthropic");
-      expect(renders).toBeGreaterThan(0);
       expect(component.render(200)).toEqual(["Claude 5h 62% (1h30m)"]);
       // Drops the reset countdown to fit.
       expect(component.render(13)).toEqual(["Claude 5h 62%"]);
       // Hides when nothing fits.
       expect(component.render(5)).toEqual([]);
-      // Natively, an unchanged description keeps its node identity so Tern skips it.
-      const cx = { supports: () => true };
-      const described = component.describe(cx);
-      expect(described).toMatchObject({ k: "row", c: [{ key: "Claude" }] });
-      expect(component.describe(cx)).toBe(described);
     } finally {
       handlers["session_shutdown"]?.({}, ctx);
     }
@@ -691,16 +693,17 @@ describe("usageStatus headless", () => {
 });
 
 describe("usageStatus refresh", () => {
-  test("fires the interval tick to re-render and reinstalls on session_switch", async () => {
+  test("the interval tick redraws the countdown; session_switch reinstalls", async () => {
     jest.useFakeTimers();
     const handlers: Record<string, Handler> = {};
     const widgetCalls: unknown[] = [];
-    let renders = 0;
     let fetches = 0;
     const reports: UsageReportLike[] = [
       {
         provider: "anthropic",
-        limits: [limit({ windowId: "5h", remainingFraction: 0.5 })],
+        limits: [
+          limit({ windowId: "5h", remainingFraction: 0.5, resetsAt: Date.now() + 90 * MIN }),
+        ],
       },
     ];
     const ctx = uiCtx({
@@ -713,19 +716,60 @@ describe("usageStatus refresh", () => {
     try {
       usageStatus(fakePi(handlers));
       handlers["session_start"]?.({}, ctx);
-      const factory = (widgetCalls[0] as [string, WidgetFactory, unknown])[1];
-      factory({ requestRender: () => renders++ }, FAKE_THEME);
+      const component = mount(widgetCalls[0]);
       await flushMicrotasks();
-      const before = renders;
-      // Interval, then tick, then redraw.
+      expect(component.render(200)).toEqual(["Claude 5h 50% (1h30m)"]);
       jest.advanceTimersByTime(60_000);
-      expect(renders).toBeGreaterThan(before);
+      expect(component.render(200)).toEqual(["Claude 5h 50% (1h29m)"]);
       // Resets state and reinstalls.
       handlers["session_switch"]?.({}, ctx);
       expect(widgetCalls.length).toBeGreaterThan(1);
       expect(fetches).toBeGreaterThanOrEqual(2);
     } finally {
       handlers["session_shutdown"]?.({}, ctx);
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe("usageStatus in Tern", () => {
+  test("gives omp a row node whose hover card ticks without rebuilding the entries", async () => {
+    jest.useFakeTimers();
+    setNativeRenderingForTest(true);
+    const handlers: Record<string, Handler> = {};
+    const widgetCalls: unknown[] = [];
+    const reports: UsageReportLike[] = [
+      {
+        provider: "anthropic",
+        limits: [
+          limit({ windowId: "5h", remainingFraction: 0.5, resetsAt: Date.now() + 90 * MIN }),
+        ],
+      },
+    ];
+    const ctx = uiCtx({ reports, widgetCalls });
+    usageStatus(fakePi(handlers));
+    try {
+      handlers["session_start"]?.({}, ctx);
+      const row = mount(widgetCalls[0]).node() as UiNode<"row">;
+      expect(row.kind).toBe("row");
+      expect(row.props().hidden).toBe(true);
+      await flushMicrotasks();
+      expect(row.props().hidden).toBeUndefined();
+      expect(JSON.stringify(row.props().hovercard)).toContain("resets in 1h30m");
+      const [entry] = row.children();
+      expect(entry?.key()).toBe("Claude");
+      expect(entry?.children().map((child) => child.kind)).toEqual([
+        "text",
+        "text",
+        "meter",
+        "text",
+      ]);
+      jest.advanceTimersByTime(60_000);
+      expect(JSON.stringify(row.props().hovercard)).toContain("resets in 1h29m");
+      expect(row.children()[0]).toBe(entry);
+    } finally {
+      handlers["session_shutdown"]?.({}, ctx);
+      setNativeRenderingForTest(false);
       jest.useRealTimers();
     }
   });
@@ -757,10 +801,7 @@ describe("usageStatus resilience", () => {
     usageStatus(fakePi(handlers));
     try {
       handlers["session_start"]?.({}, ctx);
-      const c = (widgetCalls[0] as [string, WidgetFactory, unknown])[1](
-        { requestRender() {} },
-        FAKE_THEME,
-      );
+      const c = mount(widgetCalls[0]);
       await flushMicrotasks();
       expect(c.render(200)).toEqual(["Claude 5h 40%"]);
     } finally {
@@ -778,10 +819,7 @@ describe("usageStatus resilience", () => {
     usageStatus(fakePi(handlers));
     try {
       handlers["session_start"]?.({}, ctx);
-      const c = (widgetCalls[0] as [string, WidgetFactory, unknown])[1](
-        { requestRender() {} },
-        FAKE_THEME,
-      );
+      const c = mount(widgetCalls[0]);
       await flushMicrotasks();
       expect(c.render(200)).toEqual([]);
     } finally {
@@ -831,10 +869,7 @@ describe("usageStatus host failures", () => {
     usageStatus(fakePi(handlers));
     try {
       handlers["session_start"]?.({}, ctx);
-      const c = (widgetCalls[0] as [string, WidgetFactory, unknown])[1](
-        { requestRender() {} },
-        FAKE_THEME,
-      );
+      const c = mount(widgetCalls[0]);
       await flushMicrotasks();
       expect(c.render(200)).toEqual(["Codex 5h 70%"]);
       // Past the network TTL, the next tick refetches and the fetch rejects.
@@ -863,10 +898,7 @@ describe("usageStatus session switch", () => {
     usageStatus(fakePi(handlers));
     try {
       handlers["session_start"]?.({}, ctx);
-      const first = (widgetCalls[0] as [string, WidgetFactory, unknown])[1](
-        { requestRender() {} },
-        FAKE_THEME,
-      );
+      const first = mount(widgetCalls[0]);
       await flushMicrotasks();
       expect(first.render(200)).toEqual(["Claude 5h 80%"]);
       reports[0] = {
@@ -876,12 +908,7 @@ describe("usageStatus session switch", () => {
       handlers["session_switch"]?.({}, ctx);
       // The old widget is torn down before the reinstall.
       expect(widgetCalls[1]).toEqual(["usage-status", undefined, { placement: "aboveEditor" }]);
-      const second = (widgetCalls[2] as [string, WidgetFactory, unknown])[1](
-        { requestRender() {} },
-        FAKE_THEME,
-      );
-      // Lifecycle reset: a fresh component.
-      expect(second).not.toBe(first);
+      const second = mount(widgetCalls[2]);
       // Stale reports are cleared before the refetch.
       expect(second.render(200)).toEqual([]);
       await flushMicrotasks();
@@ -931,10 +958,7 @@ describe("usageStatus stale fetch", () => {
       handlers["session_start"]?.({}, ctx);
       // Teardown, then fetch #2.
       handlers["session_switch"]?.({}, ctx);
-      const comp = (widgetCalls.at(-1) as [string, WidgetFactory, unknown])[1](
-        { requestRender() {} },
-        FAKE_THEME,
-      );
+      const comp = mount(widgetCalls.at(-1));
       await flushMicrotasks();
       expect(comp.render(200)).toEqual(["Codex 5h 20%"]);
       // The stale fetch #1 resolves late.
